@@ -1,8 +1,10 @@
 # declarative-pipelines
 
+A retail sales data pipeline on Databricks that turns raw regional sales, product and customer data into analytics-ready tables, using a **medallion architecture (Bronze → Silver → Gold)**.
+
 ## Project Overview
 
-This project contains a **Lakeflow Spark Declarative Pipeline (SDP)** named `DLT_Pipeline` that implements a **medallion architecture (Bronze → Silver → Gold)** for a retail sales domain. The pipeline runs on serverless compute with Photon enabled, publishes to catalog `dltravi`, schema `dlt_schema`, and is triggered on demand (no schedule attached).
+This project contains a **Lakeflow Spark Declarative Pipeline (SDP)** named `DLT_Pipeline` for a retail sales domain. The pipeline runs on serverless compute with Photon enabled, publishes to catalog `dltravi`, schema `dlt_schema`, and is triggered on demand (no schedule attached).
 
 All pipeline source code lives under `DLT_root/transformations_sourcecode/`:
 
@@ -11,6 +13,53 @@ All pipeline source code lives under `DLT_root/transformations_sourcecode/`:
 * `gold/` — star-schema dimensions with full history (SCD Type 2), a sales fact table, and an aggregated business reporting view
 * `tutorial/` — standalone learning samples (core DLT components, dependency flow)
 * `../utilities/utils.py` — shared helpers (e.g. `is_valid_email` UDF)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Sources
+    S1[sales_east]
+    S2[sales_west]
+    S3[products]
+    S4[customers]
+  end
+  subgraph Bronze
+    B1[sales_stg]
+    B2[products_stg]
+    B3[customers_stg]
+  end
+  subgraph Silver
+    SV1[sales_enr]
+    SV2[products_enr]
+    SV3[customers_enr]
+  end
+  subgraph Gold
+    G1[fact_sales]
+    G2[dim_products]
+    G3[dim_customers]
+    G4[business_sales]
+  end
+  S1 --> B1
+  S2 --> B1
+  S3 --> B2
+  S4 --> B3
+  B1 --> SV1 --> G1
+  B2 --> SV2 --> G2
+  B3 --> SV3 --> G3
+  G1 --> G4
+  G2 --> G4
+  G3 --> G4
+```
+
+## Key Concepts Demonstrated
+
+* Streaming tables and append flows (multi-region union into a single table)
+* Data-quality expectations that drop invalid records
+* Auto CDC for deduplication and upserts: **SCD Type 1** (latest state) and **SCD Type 2** (full history)
+* Star-schema modeling: dimensions and a fact table
+* Materialized view for business reporting
+* Serverless compute with Photon, and Unity Catalog governance
 
 ## Data Flow, Step by Step
 
@@ -49,5 +98,43 @@ Each domain is first shaped in an intermediate **view**, then merged into a stre
 
 ## Running the Pipeline
 
-* Open the `DLT_Pipeline` pipeline and click **Run** (or run individual files from the transformations folder to preview a single dataset).
-* The two `ST-sql_warehouse.stg.*` pipelines in this workspace are DBSQL-managed streaming-table pipelines — unrelated to this project.
+1. Open the `DLT_Pipeline` pipeline in Databricks.
+2. Click **Run**, or run individual files from the transformations folder to preview a single dataset.
+
+## Results
+
+**Design outcomes**
+
+* 4 raw source tables (`sales_east`, `sales_west`, `products`, `customers`) transformed into **10 published datasets** across Bronze, Silver and Gold
+* Two regional sales feeds merged into a single `sales_stg` table using **append flows**
+* **5 data-quality expectations** enforced at ingestion (null keys, negative prices, missing customer names), dropping invalid records
+* **2 SCD Type 2 dimensions** (`dim_customers`, `dim_products`) preserving full change history, plus **1 SCD Type 1 fact table** (`fact_sales`) holding the latest state per sale
+* **1 materialized view** (`business_sales`) answering "total sales by region and category" without manual joins
+* Runs on-demand on **serverless compute with Photon**, so there is no cluster to manage
+
+**Run statistics** (from a full pipeline run)
+
+| Dataset | Rows | Notes |
+| --- | --- | --- |
+| `sales_stg` | 38 | Raw records from the east and west feeds (16 distinct `sales_id`) |
+| `sales_enr` | 16 | Deduplicated by `sales_id` with Auto CDC (SCD Type 1) |
+| `fact_sales` | 16 | One row per sale (latest state) |
+| `dim_customers` | 20 | 14 distinct customers, plus 6 historical versions (SCD Type 2) |
+| `dim_products` | 20 | 12 distinct products, plus 8 historical versions (SCD Type 2) |
+| `business_sales` | 9 | Total sales per region and category |
+
+**Highlights**
+
+* Auto CDC collapsed **38 ingested sales records into 16 unique sales**, removing 22 duplicate or updated records
+* SCD Type 2 preserved change history: **6 extra customer versions and 8 extra product versions**
+
+## What I Learned
+
+* **SCD Type 1 vs Type 2:** use Type 1 where only the latest state matters (sales facts) and Type 2 where history matters (customer and product attributes).
+* **Expectations:** dropping bad records at the Bronze layer keeps Silver and Gold clean without failing the whole run.
+* **Views before CDC:** shaping data in an intermediate view and then applying Auto CDC keeps the logic readable and reusable across the Silver and Gold layers.
+* **Declarative approach:** describing the datasets and letting the pipeline figure out dependency order is simpler than orchestrating notebooks by hand.
+
+## Tech Stack
+
+Databricks · Lakeflow Spark Declarative Pipelines · Delta Lake · Auto CDC · Unity Catalog · PySpark / SQL · Serverless compute (Photon)
